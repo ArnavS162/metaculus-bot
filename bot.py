@@ -43,6 +43,7 @@ FORECAST_MODEL, FORECAST_EFFORT, FORECASTS = "claude-opus-5-6", "medium", 2
 PARSER_MODEL = "claude-haiku-5-5"
 MAX_USD_PER_QUESTION = 1.50
 MAX_USD_PER_RUN = 15.00
+MAX_USD_PER_PRACTICE = 22.00  # enough for a full MiniBench round of closed questions
 QUESTIONS_AT_ONCE = 3
 
 # $ per million tokens: input, output, cache read. Cache writes cost 1.25x input.
@@ -261,7 +262,7 @@ async def practice(tournament: str, limit: int, bot: ClaudeBot) -> int:
     """Forecast a random sample of closed, unresolved questions and print everything."""
     assert not bot.publish_reports_to_metaculus, "practice must never post"
     async with anthropic.AsyncAnthropic(max_retries=5) as ClaudeLlm.client:
-        with MonetaryCostManager(MAX_USD_PER_RUN) as spent:
+        with MonetaryCostManager(MAX_USD_PER_PRACTICE) as spent:
             questions = await bot.metaculus_client.get_questions_matching_filter(
                 ApiFilter(allowed_tournaments=[tournament], allowed_statuses=["closed"])
             )
