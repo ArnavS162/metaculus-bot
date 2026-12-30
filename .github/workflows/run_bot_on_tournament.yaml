@@ -11,13 +11,16 @@ on:
 permissions:
   contents: read
 
-concurrency: # shared with the test workflow, so a question is never forecast twice at once
-  group: bot
+concurrency: # one chain at a time (see "next" below)
+  group: chain
   cancel-in-progress: false
 
 jobs:
   forecast:
     if: vars.TOURNAMENTS != ''
+    concurrency: # shared with the test workflow, so a question is never forecast twice at once
+      group: bot
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -34,3 +37,25 @@ jobs:
           TOURNAMENTS: ${{ vars.TOURNAMENTS }}
           METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+  # GitHub's schedule is late or dropped for many accounts (often one run per 5-8 hours), and
+  # questions are open for 3 hours. So each run starts the next one. The 20 minute gap comes from a
+  # wait timer on the "every-20-min" environment, which holds no runner. The schedule above only
+  # restarts the chain if it breaks.
+  next:
+    needs: forecast
+    if: ${{ !cancelled() && vars.TOURNAMENTS != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: every-20-min
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Refuse to loop without the wait timer
+        run: |
+          minutes=$(gh api "repos/$REPO/environments/every-20-min" --jq '[.protection_rules[] | select(.type == "wait_timer") | .wait_timer][0] // 0')
+          test "$minutes" -ge 10
+      - run: gh workflow run run_bot_on_tournament.yaml --repo "$REPO" --ref "${{ github.ref_name }}"
