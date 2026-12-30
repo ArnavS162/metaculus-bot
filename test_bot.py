@@ -107,7 +107,7 @@ def make_questions():
             BinaryQuestion(**common(5))]  # 5 is already forecasted
 
 
-def run_once():
+def run_once(closed=False):
     requests_seen.clear(), posts.clear()
     client = MetaculusClient(token="fake", sleep_seconds_between_requests=0, sleep_jitter_seconds=0)
     client.get_all_open_questions_from_tournament = lambda slug: make_questions()
@@ -125,8 +125,8 @@ def run_once():
     out = io.StringIO()
     with patch("requests.post", fake_post), contextlib.redirect_stdout(out), \
             patch.object(anthropic, "AsyncAnthropic", with_fake_server):
-        bot = b.ClaudeBot(publish_reports_to_metaculus=True, metaculus_client=client)
-        failures = asyncio.run(b.run(["test"], None, bot))
+        bot = b.ClaudeBot(publish_reports_to_metaculus=not closed, metaculus_client=client)
+        failures = asyncio.run(b.practice("test", 3, bot) if closed else b.run(["test"], None, bot))
     rows = [json.loads(l[4:]) for l in out.getvalue().splitlines() if l.startswith("ROW ")]
     return failures, rows, out.getvalue()
 
@@ -165,6 +165,10 @@ if __name__ == "__main__":
     # Cost: 2 research steps, then per forecast 1 call + 2 parses, worked out by hand.
     research, forecast, parse = 2 * (0.02 + 0.01 + 0.02), b.FORECASTS * (0.04 + 0.02), 2 * b.FORECASTS * (0.001 + 0.0005)
     assert abs(rows[0]["usd"] - (research + forecast + parse)) < 0.001, rows[0]["usd"]
+
+    # Practice on closed questions prints the reasoning and posts nothing.
+    failures, _, out = run_once(closed=True)
+    assert failures == 0 and not posts and out.count("=====") == 3 and "SECRET reasoning" in out
 
     # A question that hits its cap stops, posts nothing, and is reported.
     with patch.object(b, "MAX_USD_PER_QUESTION", 0.04):

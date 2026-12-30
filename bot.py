@@ -5,7 +5,9 @@ posting; this file swaps in Claude for research and forecasts, tracks cost, and 
     python bot.py bot-testing-area --limit 3     # unscored practice area
     python bot.py spring-futureeval-2027 minibench
 
-Prints no forecasts or reasoning: Actions logs on a public repo are visible to everyone.
+    python bot.py minibench --closed --limit 20  # practice on closed questions, never posts
+
+Prints no forecasts or reasoning, except with --closed: Actions logs on a public repo are visible to everyone.
 """
 
 import argparse
@@ -13,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+import random
 import re
 import sys
 from collections import Counter
@@ -225,6 +228,25 @@ async def summarize(tournament: str, client: MetaculusClient) -> str:
     return f"{dict(states)}, {missed} ended without a forecast, latest open time {opened}"
 
 
+async def practice(tournament: str, limit: int, bot: ClaudeBot) -> int:
+    """Forecast a random sample of closed, unresolved questions and print everything."""
+    assert not bot.publish_reports_to_metaculus, "practice must never post"
+    async with anthropic.AsyncAnthropic(max_retries=5) as ClaudeLlm.client:
+        with MonetaryCostManager(MAX_USD_PER_RUN) as spent:
+            questions = await bot.metaculus_client.get_questions_matching_filter(
+                ApiFilter(allowed_tournaments=[tournament], allowed_statuses=["closed"])
+            )
+            random.Random(0).shuffle(questions)
+            questions = questions[:limit]
+            results = await bot.forecast_questions(questions, return_exceptions=True)
+            for question, result in zip(questions, results):
+                failed = isinstance(result, BaseException)
+                print(f"\n===== {question.page_url} {type(question).__name__}")
+                print(describe(result) if failed else result.explanation)
+            print(f"Run cost ${spent.current_usage:.2f}")
+    return sum(isinstance(r, BaseException) for r in results)
+
+
 async def run(tournaments: list[str], limit: int | None, bot: ClaudeBot) -> int:
     """Forecast on every open, unforecasted question. Returns the number of failures."""
     failures = 0
@@ -269,6 +291,7 @@ if __name__ == "__main__":
     parser.add_argument("tournaments", nargs="+", help="tournament slugs, most important first")
     parser.add_argument("--limit", type=int, help="max questions per tournament")
     parser.add_argument("--dry-run", action="store_true", help="forecast but don't post")
+    parser.add_argument("--closed", action="store_true", help="practice on closed questions")
     args = parser.parse_args()
 
     # LOG_LEVEL=INFO shows forecasts and reasoning. Only use it on your own computer.
@@ -281,6 +304,9 @@ if __name__ == "__main__":
     if missing:
         sys.exit(f"Missing: {', '.join(missing)}")
     bot = ClaudeBot(
-        publish_reports_to_metaculus=not args.dry_run, metaculus_client=MetaculusClient()
+        publish_reports_to_metaculus=not (args.dry_run or args.closed),
+        metaculus_client=MetaculusClient(),
     )
+    if args.closed:
+        sys.exit(1 if asyncio.run(practice(args.tournaments[0], args.limit or 5, bot)) else 0)
     sys.exit(1 if asyncio.run(run(args.tournaments, args.limit, bot)) else 0)
