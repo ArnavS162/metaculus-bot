@@ -162,6 +162,11 @@ if __name__ == "__main__":
     assert all("SECRET research report" in r["messages"][0]["content"] for r in opus)
     assert not any("Let me search" in r["messages"][0]["content"] for r in opus)
 
+    # Number and date questions ask for the tails.
+    tails = [p for p in (r["messages"][0]["content"] for r in opus) if "Percentile 99:" in p]
+    assert len(tails) == 2 * b.FORECASTS and all(
+        f"Percentile {n}: " in p for p in tails for n in b.PERCENTILES)
+
     # Cost: 2 research steps, then per forecast 1 call + 2 parses, worked out by hand.
     research, forecast, parse = 2 * (0.02 + 0.01 + 0.02), b.FORECASTS * (0.04 + 0.02), 2 * b.FORECASTS * (0.001 + 0.0005)
     assert abs(rows[0]["usd"] - (research + forecast + parse)) < 0.001, rows[0]["usd"]

@@ -38,7 +38,7 @@ from forecasting_tools.ai_models.resource_managers.monetary_cost_manager import 
 )
 from forecasting_tools.helpers import metaculus_client as metaculus_library
 
-RESEARCH_MODEL, RESEARCH_EFFORT, MAX_SEARCHES, MAX_FETCHES = "claude-sonnet-5-6", "medium", 6, 5
+RESEARCH_MODEL, RESEARCH_EFFORT, MAX_SEARCHES, MAX_FETCHES = "claude-sonnet-5-6", "medium", 10, 8
 FORECAST_MODEL, FORECAST_EFFORT, FORECASTS = "claude-opus-5-6", "medium", 2
 PARSER_MODEL = "claude-haiku-5-5"
 MAX_USD_PER_QUESTION = 1.50
@@ -52,6 +52,23 @@ PRICES = {
     "claude-haiku-5-5": (0.10, 0.50, 0.01),
 }
 USD_PER_SEARCH = 0.01
+
+# The template asks for percentiles 10-90 only, and the library spreads the outer 10% on each side
+# evenly out to the question's bounds, which wastes score. So ask for the tails and middle too.
+PERCENTILES = (1, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 99)
+
+
+def ask_for_tails(prompt: str) -> str:
+    lines, count = re.subn(
+        r"(?m)^( *)Percentile 10: (\S+) (\(.*\))\n(?: *Percentile \d+: .*\n)*? *Percentile 90: \S+ (\(.*\))$",
+        lambda m: "\n".join(
+            f"{m[1]}Percentile {p}: {m[2]}" + {1: f" {m[3]}", 99: f" {m[4]}"}.get(p, "")
+            for p in PERCENTILES
+        ),
+        prompt,
+    )
+    assert count == 1, "the template's percentile list changed"
+    return lines
 
 
 def usd(model: str, usage) -> float:
@@ -169,6 +186,12 @@ class ClaudeBot(SpringTemplateBot2027):
         # question and pay for research again on every run, so post the forecast instead.
         return ""
 
+    async def _numeric_prompt_to_forecast(self, question, prompt):
+        return await super()._numeric_prompt_to_forecast(question, ask_for_tails(prompt))
+
+    async def _date_prompt_to_forecast(self, question, prompt):
+        return await super()._date_prompt_to_forecast(question, ask_for_tails(prompt))
+
     async def run_research(self, question) -> str:
         return await self.get_llm("researcher", "llm").invoke(
             clean_indents(
@@ -193,7 +216,10 @@ class ClaudeBot(SpringTemplateBot2027):
                 5. Betting odds, prediction markets, official or expert forecasts on this or a close question.
                 6. Any detail in the criteria or fine print that could make it resolve differently than expected.
 
-                Use narrow searches and stop once these are answered. Keep each tool output small.
+                You have at most {MAX_SEARCHES} searches and {MAX_FETCHES} page fetches in total, and no more after that.
+                Search in small batches, most important facts first: 1, then 2 and 3, then 5. Fetch the
+                primary source rather than relying on search excerpts. Keep 2 searches for the biggest gap
+                left at the end. Stop early once these are answered. Keep each tool output small.
                 Report under 700 words: facts with dates and source names. Say what you could not find, and
                 mark anything uncertain. Do not give your own probability.
                 """
@@ -224,8 +250,11 @@ async def summarize(tournament: str, client: MetaculusClient) -> str:
     missed = sum(
         not q.already_forecasted for q in questions if q.state and q.state.value in ("closed", "resolved")
     )
+    blind = sum(
+        not q.resolution_criteria for q in questions if q.state and q.state.value == "open"
+    )
     opened = max((str(q.open_time) for q in questions if q.open_time), default="never")
-    return f"{dict(states)}, {missed} ended without a forecast, latest open time {opened}"
+    return f"{dict(states)}, {missed} ended without a forecast, {blind} open without criteria, latest open time {opened}"
 
 
 async def practice(tournament: str, limit: int, bot: ClaudeBot) -> int:
