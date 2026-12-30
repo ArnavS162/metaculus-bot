@@ -1,45 +1,36 @@
-name: Forecast on new AI tournament questions
+name: Run bot
 
+# On/off switch: repository variable TOURNAMENTS (Settings > Secrets and variables > Actions >
+# Variables), most important first, e.g. "spring-futureeval-2027 minibench".
+# While it is empty, scheduled runs are skipped and cost nothing.
 on:
   workflow_dispatch:
   schedule:
-    - cron: "7,27,47 * * * *" # every 20 min, offset off the hour. Make sure to skip already-forecasted questions!
+    - cron: "7,27,47 * * * *"
 
-# Add concurrency group to prevent parallel runs
-concurrency:
-  group: ${{ github.workflow }}
+permissions:
+  contents: read
+
+concurrency: # shared with the test workflow, so a question is never forecast twice at once
+  group: bot
   cancel-in-progress: false
 
-
-# Daily job to run the simple forecast bot
 jobs:
-  forecast_job:
-    runs-on: ubuntu-latest # determines the machine that will run the job - keep as is
-    steps: # sets up the steps that will be run in order
-      # setup repository with all necessary dependencies - keep as is
-      - name: Check out repository
-        uses: actions/checkout@v4
+  forecast:
+    if: vars.TOURNAMENTS != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.3.0
+      - uses: astral-sh/setup-uv@v10.3.0
         with:
           version: "0.13.1"
-      - name: Install dependencies
-        run: uv sync --locked
-      - name: Run bot
-        run: |
-          uv run python main.py
-        # this reads the environment variables from the github repository.
-        # Store under Settings --> Secrets and variables --> Actions
+      - run: uv sync --locked
+      - run: uv run python bot.py $TOURNAMENTS
         env:
-          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }} # replace this with the name of the variable under which you stored your own Metaculus token
-          PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
-          EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          TOURNAMENTS: ${{ vars.TOURNAMENTS }}
+          METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          ASKNEWS_CLIENT_ID: ${{ secrets.ASKNEWS_CLIENT_ID }}
-          ASKNEWS_SECRET: ${{ secrets.ASKNEWS_SECRET }}
-          KEENABLE_API_KEY: ${{ secrets.KEENABLE_API_KEY }}
