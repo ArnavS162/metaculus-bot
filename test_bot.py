@@ -22,6 +22,7 @@ from forecasting_tools import (
     MultipleChoiceQuestion,
     NumericQuestion,
 )
+from forecasting_tools.data_models.questions import QuestionState
 
 requests_seen, posts = [], []
 broke = False
@@ -110,6 +111,11 @@ def run_once():
     requests_seen.clear(), posts.clear()
     client = MetaculusClient(token="fake", sleep_seconds_between_requests=0, sleep_jitter_seconds=0)
     client.get_all_open_questions_from_tournament = lambda slug: make_questions()
+
+    async def everything(api_filter):
+        return [q.model_copy(update={"state": QuestionState.CLOSED}) for q in make_questions()]
+
+    client.get_questions_matching_filter = everything
     real_client = anthropic.AsyncAnthropic
 
     def with_fake_server(**kwargs):
@@ -132,6 +138,7 @@ if __name__ == "__main__":
 
     # All four question types posted once, with a private comment each; the old one was skipped.
     assert failures == 0 and len(rows) == 4 and all(r["ok"] and not r["forecasts_failed"] for r in rows)
+    assert "{'closed': 5}, 4 ended without a forecast" in out, out
     forecasts = {p[0]["question"]: p[0] for url, p in posts if "forecast" in url}
     comments = [p for url, p in posts if "comments" in url]
     assert set(forecasts) == {101, 102, 103, 104}

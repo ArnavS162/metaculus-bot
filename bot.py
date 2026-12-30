@@ -15,17 +15,25 @@ import logging
 import os
 import re
 import sys
+from collections import Counter
 from datetime import datetime, timezone
 
 import anthropic
 import requests
 
 from main import SpringTemplateBot2027
-from forecasting_tools import ForecastReport, GeneralLlm, MetaculusClient, clean_indents
+from forecasting_tools import (
+    ApiFilter,
+    ForecastReport,
+    GeneralLlm,
+    MetaculusClient,
+    clean_indents,
+)
 from forecasting_tools.ai_models.ai_utils.response_types import TextTokenCostResponse
 from forecasting_tools.ai_models.resource_managers.monetary_cost_manager import (
     MonetaryCostManager,
 )
+from forecasting_tools.helpers import metaculus_client as metaculus_library
 
 RESEARCH_MODEL, RESEARCH_EFFORT, MAX_SEARCHES, MAX_FETCHES = "claude-sonnet-5-6", "medium", 6, 5
 FORECAST_MODEL, FORECAST_EFFORT, FORECASTS = "claude-opus-5-6", "medium", 2
@@ -201,6 +209,22 @@ def describe(error: BaseException) -> str:
     return type(error).__name__
 
 
+async def summarize(tournament: str, client: MetaculusClient) -> str:
+    """Counts for the tournament's 100 newest questions, to catch missed ones. Free."""
+    try:
+        questions = await client.get_questions_matching_filter(
+            ApiFilter(allowed_tournaments=[tournament], group_question_mode="unpack_subquestions")
+        )
+    except Exception as error:
+        return f"no summary, {describe(error)}"
+    states = Counter(q.state.value if q.state else "unknown" for q in questions)
+    missed = sum(
+        not q.already_forecasted for q in questions if q.state and q.state.value in ("closed", "resolved")
+    )
+    opened = max((str(q.open_time) for q in questions if q.open_time), default="never")
+    return f"{dict(states)}, {missed} ended without a forecast, latest open time {opened}"
+
+
 async def run(tournaments: list[str], limit: int | None, bot: ClaudeBot) -> int:
     """Forecast on every open, unforecasted question. Returns the number of failures."""
     failures = 0
@@ -218,6 +242,7 @@ async def run(tournaments: list[str], limit: int | None, bot: ClaudeBot) -> int:
                 todo = [q for q in questions if not q.already_forecasted]
                 todo.sort(key=lambda q: str(q.close_time or "9999"))  # closing soonest first
                 print(f"{tournament}: {len(questions)} open, {len(todo)} to forecast")
+                print(f"{tournament} newest: {await summarize(tournament, bot.metaculus_client)}")
                 todo = todo[:limit]
                 results = await bot.forecast_questions(todo, return_exceptions=True)
                 for question, result in zip(todo, results):
@@ -249,6 +274,8 @@ if __name__ == "__main__":
     # LOG_LEVEL=INFO shows forecasts and reasoning. Only use it on your own computer.
     logging.disable(logging.NOTSET if os.getenv("LOG_LEVEL") else logging.CRITICAL)
     logging.basicConfig(level=os.getenv("LOG_LEVEL") or "CRITICAL")
+    # The library only warns when it can't read a question, which would be a silent miss.
+    metaculus_library.logger.warning = lambda message, *_: print("WARNING", str(message)[:300])
 
     missing = [k for k in ("METACULUS_TOKEN", "ANTHROPIC_API_KEY") if not os.getenv(k)]
     if missing:
